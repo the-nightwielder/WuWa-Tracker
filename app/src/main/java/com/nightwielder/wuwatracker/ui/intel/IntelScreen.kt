@@ -314,9 +314,11 @@ private fun BannerIntel.relevantBanner(version: String, now: Instant): Boolean =
         }
     }
     val confirmedResonators = remember(state.banners) {
-        state.banners.flatMap { b ->
-            b.title.split(Regex("\\s*,\\s*|\\s+and\\s+")).map { it.trim().lowercase(Locale.ROOT) }
-        }.filter { it.isNotBlank() }.toSet()
+        state.banners
+            .filterNot { it.scheduleStatus.equals("TEASED", true) }
+            .flatMap { b ->
+                b.title.split(Regex("\\s*,\\s*|\\s+and\\s+")).map { it.trim().lowercase(Locale.ROOT) }
+            }.filter { it.isNotBlank() }.toSet()
     }
     val confirmedUpcomingVersions = remember(confirmedUpcoming) {
         confirmedUpcoming.mapNotNull { it.version }.toSet()
