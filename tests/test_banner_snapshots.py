@@ -7,7 +7,7 @@ from unittest.mock import patch
 from bs4 import BeautifulSoup
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data-pipeline"))
-from aggregator import _game8_countdown_seconds, _game8_server_times, _harmonize_prydwen_rows, _remove_stale_prydwen_rows, _source_health_entry, banner_snapshot, game8_banner_snapshot, prydwen_banner_snapshot
+from aggregator import _game8_countdown_seconds, _game8_server_times, _harmonize_prydwen_rows, _prydwen_weapon_banners, _remove_stale_prydwen_rows, _source_health_entry, banner_snapshot, game8_banner_snapshot, prydwen_banner_snapshot
 
 
 GAME8_OVERVIEW_HTML = """
@@ -525,6 +525,213 @@ class PrydwenBannerParsingTest(unittest.TestCase):
         # Teased banner gets Prydwen fallback when Fandom is None
         teased = next(s for s in snapshots if s["scheduleStatus"] == "TEASED")
         self.assertEqual("https://www.prydwen.gg/img/novan.webp", teased["resonatorImages"].get("Novan"))
+
+    def test_remove_stale_prydwen_rows_keeps_4x_teased_cards(self):
+        rows = [
+            {"snapshotType": "prydwen", "scheduleStatus": "CURRENT", "version": "4.0", "phase": 1, "title": "Anna"},
+            {"snapshotType": "prydwen", "scheduleStatus": "TEASED", "version": "4.X", "phase": None, "title": "April"},
+            {"snapshotType": "prydwen", "scheduleStatus": "TEASED", "version": "3.X", "phase": None, "title": "OldTease"},
+            {"snapshotType": "prydwen", "scheduleStatus": "UPCOMING", "version": "3.8", "phase": 2, "title": "Stale"},
+        ]
+        kept = _remove_stale_prydwen_rows(rows, "4.0")
+        titles = [r["title"] for r in kept]
+        self.assertIn("Anna", titles)
+        self.assertIn("April", titles)
+        self.assertNotIn("OldTease", titles)
+        self.assertNotIn("Stale", titles)
+
+    def test_prydwen_dedupes_character_by_slug_and_prefers_visible_text(self):
+        soup = BeautifulSoup("""
+            <h2>Next Character Banners</h2>
+            <h3>Patch 4.0 Phase 2</h3>
+            <div data-banner-timer="true"
+                 data-start-na="2027-01-14T15:00:00.000Z" data-end-na="2027-02-01T16:59:00.000Z"
+                 data-start-eu="2027-01-14T09:00:00.000Z" data-end-eu="2027-02-01T10:59:00.000Z"
+                 data-start-asia="2027-01-14T02:00:00.000Z" data-end-asia="2027-02-01T03:59:00.000Z"></div>
+            <article class="banner-card">
+              <a href="/wuthering-waves/characters/lucielle" aria-label="Open Lucille"></a>
+              <a href="/wuthering-waves/characters/lucielle">Lucielle</a>
+            </article>
+            <article class="banner-card">
+              <a href="/wuthering-waves/characters/qingxiao" aria-label="Open Qingxiao"></a>
+              <a href="/wuthering-waves/characters/qingxiao">Qingxiao</a>
+            </article>
+            <article class="banner-card">
+              <a href="/wuthering-waves/characters/denia" aria-label="Open Denia"></a>
+              <a href="/wuthering-waves/characters/denia">Denia</a>
+            </article>
+        """, "html.parser")
+        with patch("aggregator.fandom_image", return_value=None):
+            snapshots = prydwen_banner_snapshot(
+                soup, soup.get_text(" ", strip=True),
+                "https://www.prydwen.gg/wuthering-waves/banners", "2026-12-22T09:00:00Z"
+            )
+        self.assertIsNotNone(snapshots)
+        self.assertEqual(1, len(snapshots))
+        self.assertEqual("Lucielle, Qingxiao, Denia", snapshots[0]["title"])
+
+    def test_prydwen_extracts_explicit_signature_weapon_pairs(self):
+        soup = BeautifulSoup("""
+            <h2>Current Weapon Banners</h2>
+            <div class="phase-summary"><h3>Patch 4.0 Phase 1</h3></div>
+            <div>
+              <article>
+                <p class="banner-name">Starfield Calibrator</p>
+                <p>Patch 4.0 Phase 1 Starfield Calibrator is Mornye's signature Weapon.</p>
+              </article>
+              <article>
+                <p class="banner-name">Nightmare's Desire</p>
+                <p>Patch 4.0 Phase 1 Nightmare's Desire is Anna’s signature Weapon.</p>
+              </article>
+            </div>
+        """, "html.parser")
+        weapons_by_vp, _, sig_pairs = _prydwen_weapon_banners(soup)
+        self.assertEqual(["Starfield Calibrator", "Nightmare's Desire"], weapons_by_vp[("4.0", 1)])
+        self.assertEqual("Mornye", next(k for k, v in sig_pairs.items() if v == "Starfield Calibrator"))
+        self.assertEqual("Anna", next(k for k, v in sig_pairs.items() if v == "Nightmare's Desire"))
+
+    def test_game8_date_span_handles_until_and_year_typo(self):
+        html = """
+        <p>Version 4.0 Details are Out</p>
+        <h2>Current Banners in Wuthering Waves</h2>
+        <h3>Phase 1 Banner Countdown and Schedule</h3>
+        <table>
+          <tr><td>Banner Schedule Duration</td></tr>
+          <tr><td>December 22, 2026 to January 14, 2027</td></tr>
+          <tr><td>America</td><td>22d 16h 0m 0s</td></tr>
+          <tr><td>Europe</td><td>22d 10h 0m 0s</td></tr>
+          <tr><td>Asia</td><td>22d 3h 0m 0s</td></tr>
+          <tr><td>HMT / SEA</td><td>22d 3h 0m 0s</td></tr>
+        </table>
+        <h3>Phase 1 - Anna, Aemeath, Mornye</h3>
+        <table>
+          <tr><td>Character Banners</td><td>Featured Characters</td></tr>
+          <tr><td>5★ Limited Rate-Up:</td><td>
+            <a href="/games/Wuthering-Waves/archives/anna"><img alt="Anna Banner"/>Anna</a>
+            <a href="/games/Wuthering-Waves/archives/aemeath"><img alt="Aemeath Banner"/>Aemeath</a>
+            <a href="/games/Wuthering-Waves/archives/mornye"><img alt="Mornye Banner"/>Mornye</a>
+            4★ Rate-Up: <a href="/games/Wuthering-Waves/archives/chixia">Chixia</a>
+          </td></tr>
+        </table>
+        <h2>Next Banners in Wuthering Waves</h2>
+        <h3>Phase 2 - Lucielle, Qingxiao, Denia</h3>
+        <table>
+          <tr><td>Character Banners</td><td>Featured Characters</td></tr>
+          <tr><td>5★ Limited Rate-Up:</td><td>
+            <a href="/games/Wuthering-Waves/archives/lucielle"><img alt="Lucielle Banner"/>Lucielle</a>
+            <a href="/games/Wuthering-Waves/archives/qingxiao"><img alt="Qingxiao Banner"/>Qingxiao</a>
+            <a href="/games/Wuthering-Waves/archives/denia"><img alt="Denia Banner"/>Denia</a>
+          </td></tr>
+        </table>
+        <p>The banners will run from January 14, 2026 until February 1, 2027.</p>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+        with patch("aggregator.fandom_image", return_value=None):
+            snapshots = game8_banner_snapshot(
+                {"id": "game8-banner-schedule"}, soup, soup.get_text(" ", strip=True),
+                "https://game8.co/games/Wuthering-Waves/archives/453303", "2026-12-22T09:00:00Z"
+            )
+        self.assertIsNotNone(snapshots)
+        self.assertEqual(2, len(snapshots))
+        upcoming = snapshots[1]
+        self.assertEqual("Lucielle, Qingxiao, Denia", upcoming["title"])
+        # 18-day span (Jan 14, 2027 -> Feb 1, 2027), NOT 383 days from 2026 typo
+        self.assertEqual("2027-01-13T12:00:00Z", upcoming["serverTimes"]["SEA"]["startAt"])
+        self.assertEqual("2027-01-31T12:00:00Z", upcoming["serverTimes"]["SEA"]["endAt"])
+
+    def test_game8_current_section_appends_collab_table_after_main_phase(self):
+        html = """
+        <p>Version 4.0 Details are Out</p>
+        <h2>Current Banners in Wuthering Waves</h2>
+        <h3>Phase 1 Banner Countdown and Schedule</h3>
+        <table>
+          <tr><td>Banner Schedule Duration</td></tr>
+          <tr><td>December 22, 2026 to January 14, 2027</td></tr>
+          <tr><td>America</td><td>22d 16h 0m 0s</td></tr>
+          <tr><td>Europe</td><td>22d 10h 0m 0s</td></tr>
+          <tr><td>Asia</td><td>22d 3h 0m 0s</td></tr>
+          <tr><td>HMT / SEA</td><td>22d 3h 0m 0s</td></tr>
+        </table>
+        <h3>Phase 1 - Anna, Aemeath, Mornye</h3>
+        <table>
+          <tr><td>Character Banners</td><td>Featured Characters</td></tr>
+          <tr><td>5★ Limited Rate-Up:</td><td>
+            <a href="/games/Wuthering-Waves/archives/anna"><img alt="Anna Banner"/>Anna</a>
+            <a href="/games/Wuthering-Waves/archives/aemeath"><img alt="Aemeath Banner"/>Aemeath</a>
+            <a href="/games/Wuthering-Waves/archives/mornye"><img alt="Mornye Banner"/>Mornye</a>
+            4★ Rate-Up: <a href="/games/Wuthering-Waves/archives/chixia">Chixia</a>
+          </td></tr>
+          <tr><td>Weapon Banner</td><td>Featured Weapons</td></tr>
+          <tr><td>Absolute Pulsation</td><td>5★ Limited Rate-Up: <a href="/w/1">Nightmare's Desire</a> <a href="/w/2">Everbright Polestar</a> <a href="/w/3">Starfield Calibrator</a> 4★ Rate-Up: <a href="/w/4">Discord</a></td></tr>
+        </table>
+        <h3>Final Cyberpunk Collab Rerun</h3>
+        <table>
+          <tr><td>Character Banners</td><td>Featured Characters</td></tr>
+          <tr><td>5★ Limited Rate-Up:</td><td>
+            <a href="/games/Wuthering-Waves/archives/lucy"><img alt="Lucy Banner"/>Lucy</a>
+            <a href="/games/Wuthering-Waves/archives/rebecca"><img alt="Rebecca Banner"/>Rebecca</a>
+            4★ Rate-Up: <a href="/games/Wuthering-Waves/archives/chixia">Chixia</a>
+          </td></tr>
+          <tr><td>Weapon Banner</td><td>Featured Weapons</td></tr>
+          <tr><td>Absolute Pulsation</td><td>5★ Limited Rate-Up: <a href="/w/5">Spectral Trigger</a> <a href="/w/6">Skull Thrasher</a> 4★ Rate-Up: <a href="/w/4">Discord</a></td></tr>
+        </table>
+        <h2>Next Banners in Wuthering Waves</h2>
+        <h3>Phase 2 - Lucielle, Qingxiao, Denia</h3>
+        <table>
+          <tr><td>Character Banners</td><td>Featured Characters</td></tr>
+          <tr><td>5★ Limited Rate-Up:</td><td>
+            <a href="/games/Wuthering-Waves/archives/lucielle"><img alt="Lucielle Banner"/>Lucielle</a>
+          </td></tr>
+        </table>
+        <p>January 14, 2027 to February 1, 2027.</p>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+        with patch("aggregator.fandom_image", return_value=None):
+            snapshots = game8_banner_snapshot(
+                {"id": "game8-banner-schedule"}, soup, soup.get_text(" ", strip=True),
+                "https://game8.co/games/Wuthering-Waves/archives/453303", "2026-12-22T09:00:00Z"
+            )
+        self.assertIsNotNone(snapshots)
+        current = snapshots[0]
+        self.assertEqual("Anna, Aemeath, Mornye, Lucy, Rebecca", current["title"])
+        self.assertEqual(
+            "Nightmare's Desire, Everbright Polestar, Starfield Calibrator, Spectral Trigger, Skull Thrasher",
+            current["weapon"],
+        )
+
+    def test_harmonize_prefers_game8_order_and_names_over_prydwen_typo(self):
+        complete_times = {
+            server: {"startAt": "2027-01-14T02:00:00Z", "endAt": "2027-02-01T03:59:00Z"}
+            for server in ("AMERICA", "EUROPE", "ASIA", "HMT", "SEA")
+        }
+        game8_row = {
+            "snapshotType": "game8",
+            "scheduleStatus": "UPCOMING",
+            "version": "4.0",
+            "phase": 2,
+            "title": "Lucielle, Qingxiao, Denia",
+            "weapon": "Meow, Glint of Clouds, Forged Dwarf Star",
+            "serverTimes": complete_times,
+            "sourceLabel": "Game8 Banner Schedule",
+            "sourceUrls": ["https://game8.co/games/Wuthering-Waves/archives/453303"],
+            "confidence": 0.9,
+        }
+        prydwen_row = {
+            "snapshotType": "prydwen",
+            "scheduleStatus": "UPCOMING",
+            "version": "4.0",
+            "phase": 2,
+            "title": "Lucille, Qingxiao, Denia",
+            "weapon": "Glint of Clouds, Meow, Forged Dwarf Star",
+            "serverTimes": {},
+            "sourceLabel": "Prydwen Banner Overview",
+            "sourceUrls": ["https://www.prydwen.gg/wuthering-waves/banners"],
+            "confidence": 0.9,
+        }
+        merged = _harmonize_prydwen_rows([game8_row, prydwen_row], "4.0")
+        prydwen_after = next(r for r in merged if r["snapshotType"] == "prydwen")
+        self.assertEqual("Lucielle, Qingxiao, Denia", prydwen_after["title"])
+        self.assertEqual("Meow, Glint of Clouds, Forged Dwarf Star", prydwen_after["weapon"])
 
 
 if __name__ == "__main__":
