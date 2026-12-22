@@ -392,6 +392,10 @@ def banner_snapshot(source, diag=None):
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     url = r.url
     if source.get("snapshotType") == "game8":
+        if diag is not None:
+            enc = r.headers.get("Content-Encoding") or "none"
+            waf = r.headers.get("x-amz-waf-action") or "none"
+            diag.append(f"status={r.status_code}; bytes={len(body)}; enc={enc}; waf={waf}")
         return game8_banner_snapshot(source, soup, text, url, now, diag=diag)
     if source.get("snapshotType") == "prydwen":
         return prydwen_banner_snapshot(soup, text, url, now)
