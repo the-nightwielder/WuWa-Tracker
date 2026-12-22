@@ -33,6 +33,8 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Build structured intelligence feed
+        env:
+          ZENROWS_API_KEY: ${{ secrets.ZENROWS_API_KEY }}
         run: python data-pipeline/aggregator.py
 
       - name: Commit updated weapon registry if changed
