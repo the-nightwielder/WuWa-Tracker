@@ -1332,7 +1332,7 @@ def _remove_stale_prydwen_rows(snapshots, live_version):
 
 
 def _harmonize_prydwen_rows(snapshots, live_version=None):
-    """Use schedule sources for featured 5-star names and Game8 for regional times."""
+    """Use Game8 for featured 5-star names and prefer explicit server times over countdown math."""
     required_servers = {"AMERICA", "EUROPE", "ASIA", "HMT", "SEA"}
 
     def has_complete_server_schedule(row):
@@ -1397,7 +1397,18 @@ def _harmonize_prydwen_rows(snapshots, live_version=None):
         if timed is None and len(matching_schedules) == 1:
             timed = matching_schedules[0]
         if timed:
-            row.update({key: timed[key] for key in ("version", "phase", "startAt", "endAt", "serverTimes", "timingBasis") if key in timed})
+            prydwen_has_explicit_times = has_complete_server_schedule(row) and not row.get("timingBasis")
+            game8_has_explicit_times = not timed.get("timingBasis")
+            if "version" in timed:
+                row["version"] = timed["version"]
+            if "phase" in timed:
+                row["phase"] = timed["phase"]
+            if game8_has_explicit_times or not prydwen_has_explicit_times:
+                for key in ("startAt", "endAt", "serverTimes", "timingBasis"):
+                    if key in timed:
+                        row[key] = timed[key]
+                    elif key == "timingBasis":
+                        row.pop("timingBasis", None)
             if timed.get("weapon"):
                 row["weapon"] = timed["weapon"]
             if timed.get("weaponImages"):
