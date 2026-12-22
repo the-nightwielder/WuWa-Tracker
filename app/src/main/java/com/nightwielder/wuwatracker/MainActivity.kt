@@ -390,7 +390,15 @@ fun parseFeed(raw: String?): FeedResult {
         else "${it.version.orEmpty()}|${it.phase ?: 0}"
     }
         .values.mapNotNull { rows ->
-            val best = rows.maxByOrNull { (if (it.weaponClaim.isNullOrBlank()) 0 else 10 + it.weaponClaim.length) + it.weaponImages.size * 3 + it.resonatorImages.size + it.serverTimes.size * 100 + (if (it.scheduleStatus.equals("TEASED", true)) 20 else 0) } ?: return@mapNotNull null
+            val best = rows.maxByOrNull {
+                it.serverTimes.size * 300 +
+                        (if (it.sourceLabel.contains("Prydwen", true)) 200 else 0) +
+                        (if (it.sourceLabel.contains("Game8", true)) 100 else 0) +
+                        (if (it.weaponClaim.isNullOrBlank()) 0 else 10 + it.weaponClaim.length) +
+                        it.weaponImages.size * 3 +
+                        it.resonatorImages.size +
+                        (if (it.scheduleStatus.equals("TEASED", true)) 20 else 0)
+            } ?: return@mapNotNull null
             val rawClaim = best.weaponClaim.takeIf { !it.isNullOrBlank() } ?: rows.mapNotNull { it.weaponClaim }.firstOrNull { it.isNotBlank() }
             val characters = best.title.split(Regex("\\s*,\\s*|\\s+and\\s+")).map { it.trim() }.filter { it.isNotBlank() }
             val claimWeapons = rawClaim?.split(Regex("\\s*,\\s*|\\s+and\\s+|\\s*;\\s*"))?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
