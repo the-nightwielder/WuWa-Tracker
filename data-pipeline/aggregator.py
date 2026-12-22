@@ -526,20 +526,101 @@ def _game8_datetime(match, offset_hours):
     return parsed.replace(tzinfo=timezone(timedelta(hours=offset_hours))).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+
 def _bounded_game8_get(url):
-    """Follow only same-site Game8 redirects while scraping the public guide."""
+    """Fetch Game8 directly first, then use ZenRows if direct access fails."""
+    allowed_hosts = {"game8.co", "www.game8.co"}
+
+    api_key = os.getenv("ZENROWS_API_KEY")
+    direct_error = None
+
+    # First try the existing direct-fetch approach.
     for _ in range(4):
-        if urlsplit(url).hostname not in {"game8.co", "www.game8.co"}:
-            raise ValueError("Refusing to fetch a banner link outside the Game8 domain")
-        response, body = bounded_get(url, allow_redirects=False)
+        if urlsplit(url).hostname not in allowed_hosts:
+            raise ValueError(
+                "Refusing to fetch a banner link outside the Game8 domain"
+            )
+
+        try:
+            response, body = bounded_get(url, allow_redirects=False)
+        except Exception as exc:
+            direct_error = exc
+            break
+
         if response.is_redirect:
             location = response.headers.get("Location")
             if not location:
-                raise ValueError("Game8 returned a redirect without a destination")
+                direct_error = RuntimeError(
+                    "Game8 returned a redirect without a destination"
+                )
+                break
+
             url = urljoin(response.url, location)
             continue
-        return response, body
-    raise ValueError("Too many redirects while reading the Game8 banner guide")
+
+        if response.status_code == 200 and body:
+            return response, body
+
+        direct_error = RuntimeError(
+            f"Game8 returned HTTP {response.status_code} "
+            f"with {len(body)} response bytes"
+        )
+        break
+    else:
+        direct_error = RuntimeError(
+            "Too many redirects while reading the Game8 banner guide"
+        )
+
+    # If direct access failed, use ZenRows when an API key is configured.
+    if not api_key:
+        raise RuntimeError(
+            f"Direct Game8 fetch failed ({direct_error}). "
+            "Configure ZENROWS_API_KEY to enable the optional fallback."
+        ) from direct_error
+
+    if urlsplit(url).hostname not in allowed_hosts:
+        raise ValueError(
+            "Refusing to send a URL outside the Game8 domain to ZenRows"
+        )
+
+    api_response = session.get(
+        "https://api.zenrows.com/v1/",
+        params={
+            "apikey": api_key,
+            "url": url,
+        },
+        timeout=TIMEOUT,
+        stream=True,
+    )
+
+    try:
+        api_response.raise_for_status()
+
+        body = read_bounded_chunks(
+            api_response.iter_content(chunk_size=64 * 1024),
+            MAX_SOURCE_RESPONSE_BYTES,
+        )
+
+        if not body:
+            raise RuntimeError("ZenRows returned an empty response for Game8")
+
+        # ZenRows provides the final target URL in this response header.
+        final_url = api_response.headers.get("Zr-Final-Url") or url
+
+        if urlsplit(final_url).hostname not in allowed_hosts:
+            raise ValueError(
+                "ZenRows returned a final URL outside the Game8 domain"
+            )
+
+        # Preserve the response interface expected by the existing parser.
+        api_response.url = final_url
+        api_response.encoding = api_response.encoding or "utf-8"
+
+        return api_response, body
+
+    finally:
+        api_response.close()
+
 
 
 def _game8_server_times(soup, now=None, calendar_text=None):
