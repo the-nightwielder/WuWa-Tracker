@@ -733,6 +733,41 @@ class PrydwenBannerParsingTest(unittest.TestCase):
         self.assertEqual("Lucielle, Qingxiao, Denia", prydwen_after["title"])
         self.assertEqual("Meow, Glint of Clouds, Forged Dwarf Star", prydwen_after["weapon"])
 
+    def test_remove_stale_prydwen_rows_keeps_future_major_wildcards(self):
+        # Synthetic future major versions to verify wildcard filtering is not hardcoded to 4.X.
+        rows = [
+            {"snapshotType": "prydwen", "scheduleStatus": "TEASED", "version": "4.X", "title": "Old"},
+            {"snapshotType": "prydwen", "scheduleStatus": "TEASED", "version": "5.X", "title": "CurrentMajor"},
+            {"snapshotType": "prydwen", "scheduleStatus": "TEASED", "version": "6.X", "title": "NextMajor"},
+        ]
+        kept = _remove_stale_prydwen_rows(rows, "5.0")
+        self.assertEqual(["CurrentMajor", "NextMajor"], [r["title"] for r in kept])
+
+    def test_harmonize_unversioned_teased_uses_discovered_skip_version(self):
+        # Synthetic version-skip fixture; production code derives versions dynamically.
+        upcoming_skip = {
+            "snapshotType": "game8",
+            "scheduleStatus": "UPCOMING",
+            "version": "6.0",
+            "phase": 1,
+            "title": "FutureHero",
+            "serverTimes": {},
+            "sourceLabel": "Game8 Banner Schedule",
+            "sourceUrls": [],
+        }
+        teased_unversioned = {
+            "snapshotType": "prydwen",
+            "scheduleStatus": "TEASED",
+            "version": None,
+            "phase": None,
+            "title": "TeasedHero",
+            "sourceLabel": "Prydwen Banner Overview",
+            "sourceUrls": [],
+        }
+        merged = _harmonize_prydwen_rows([upcoming_skip, teased_unversioned], "5.2")
+        teased_after = next(r for r in merged if r["title"] == "TeasedHero")
+        self.assertEqual("6.0", teased_after["version"])
+
 
 if __name__ == "__main__":
     unittest.main()
