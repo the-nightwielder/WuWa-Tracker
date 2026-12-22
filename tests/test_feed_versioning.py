@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data-pipeline"))
-from aggregator import official_json_items, target_version_from_article
+from aggregator import next_version_candidates, official_json_items, target_version_from_article
 
 
 class OfficialNewsFeedTest(unittest.TestCase):
@@ -55,6 +55,34 @@ class NextVersionAttributionTest(unittest.TestCase):
 
     def test_unversioned_article_does_not_receive_a_version_tag(self):
         self.assertIsNone(target_version_from_article({"title": "Upcoming character banner", "summary": ""}, "3.8"))
+
+    def test_next_version_candidates_cover_minor_and_major_skips(self):
+        # Synthetic future version numbers used only to test generic version math.
+        self.assertEqual(["3.9", "4.0"], next_version_candidates("3.8"))
+        self.assertEqual(["5.3", "6.0"], next_version_candidates("5.2"))
+
+    def test_next_version_candidates_prioritize_discovered_future_versions_and_ignore_wildcards(self):
+        # Synthetic version fixtures; production code computes versions dynamically.
+        snapshots = [
+            {"version": "4.X", "scheduleStatus": "TEASED"},
+            {"version": "5.2", "scheduleStatus": "CURRENT"},
+            {"version": "5.5", "scheduleStatus": "UPCOMING"},
+        ]
+        self.assertEqual(["5.5", "5.3", "6.0"], next_version_candidates("5.2", snapshots))
+        self.assertEqual(
+            ["4.0", "3.9"],
+            next_version_candidates("3.8", [{"version": "4.0", "scheduleStatus": "UPCOMING"}]),
+        )
+        self.assertEqual(
+            ["5.4", "5.5", "5.6"],
+            next_version_candidates("5.2", [{"version": "5.4"}, {"version": "5.5"}, {"version": "5.6"}]),
+        )
+        self.assertEqual([], next_version_candidates("4.X"))
+
+    def test_skipped_major_headline_version_is_attributed_correctly(self):
+        # Uses real past jump (3.8 -> 4.0) plus a synthetic major-skip case.
+        self.assertEqual("4.0", target_version_from_article({"title": "Wuthering Waves 4.0 banners", "summary": ""}, "3.9"))
+        self.assertEqual("6.0", target_version_from_article({"title": "WuWa version 6.0 leaks", "summary": ""}, "5.3"))
 
 
 if __name__ == "__main__":
