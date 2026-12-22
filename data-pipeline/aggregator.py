@@ -377,15 +377,115 @@ def fandom_image(name):
 
 
 def banner_snapshot(source):
+    # Game8 must use its dedicated fetcher so ZenRows can take over
+    # when the direct request is blocked or returns an empty response.
+    fetch = (
+        _bounded_game8_get
+        if source.get("snapshotType") == "game8"
+        else bounded_get
+    )
+
     try:
-        r, body = bounded_get(source["url"])
+        r, body = fetch(source["url"])
     except Exception:
-        # Game8's archive index can intermittently block automated requests even
-        # when its configured evergreen banner overview is available.
-        overview_url = source.get("overviewUrl") if source.get("snapshotType") == "game8" else None
+        overview_url = (
+            source.get("overviewUrl")
+            if source.get("snapshotType") == "game8"
+            else None
+        )
+
         if not overview_url or overview_url == source["url"]:
             raise
-        r, body = bounded_get(overview_url)
+
+        r, body = fetch(overview_url)
+
+    soup = BeautifulSoup(
+        body.decode(r.encoding or "utf-8", errors="replace"),
+        "html.parser"
+    )
+
+    image_labels = " ".join(
+        img.get("alt", "") for img in soup.find_all("img")
+    )
+    text = clean_text(
+        soup.get_text(" ", strip=True) + " " + image_labels
+    )
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    url = r.url
+
+    if source.get("snapshotType") == "game8":
+        return game8_banner_snapshot(source, soup, text, url, now)
+
+    if source.get("snapshotType") == "prydwen":
+        return prydwen_banner_snapshot(soup, text, url, now)
+
+    heading = next(
+        (
+            clean_text(h.get_text(" ", strip=True))
+            for h in soup.find_all(["h1", "h2", "h3"])
+            if "countdown" in h.get_text(" ", strip=True).lower()
+        ),
+        ""
+    )
+
+    match = re.search(
+        r"([A-Z][A-Za-z]+(?:,\s*[A-Z][A-Za-z]+)*(?:,?\s+and\s+[A-Z][A-Za-z]+)?)\s+Banner Countdown",
+        heading,
+        re.I
+    )
+    release = re.search(
+        r"(?:set to release|release|banner starts?)\b.+?\bon\s+([A-Z][a-z]+\s+\d{1,2},\s+20\d{2})",
+        text,
+        re.I
+    )
+
+    title = clean_text(match.group(1)).replace(" and ", ", ") if match else ""
+    if not title:
+        return None
+
+    version = VERSION_RE.search(text)
+    phase_match = re.search(r"Phase\s*(?:II|2|I|1)", text, re.I)
+    phase = (
+        2 if phase_match and phase_match.group(0).lower().endswith(("ii", "2"))
+        else (1 if phase_match else None)
+    )
+    start = snapshot_date(release.group(1)) if release else None
+
+    resonators = [
+        name.strip()
+        for name in re.split(r",|\band\b", title)
+        if name.strip()
+    ]
+
+    weapon_match = re.search(
+        r"(?:featured|signature)\s+weapon(?:\s+banner)?\s*(?:is|:|—|-)\s*([A-Z][A-Za-z0-9'’ -]{2,40})",
+        text,
+        re.I
+    )
+    weapon = clean_text(weapon_match.group(1)).rstrip(" .") if weapon_match else None
+
+    banner_art = [
+        urljoin(url, img.get("src") or img.get("data-src") or "")
+        for img in soup.find_all("img")
+        if "Phase 2 Banner" in (
+            img.get("alt", "") + " " + img.get("title", "")
+        )
+        and (img.get("src") or img.get("data-src"))
+    ]
+
+    return {
+        "title": title,
+        "version": version.group(1) if version else None,
+        "phase": phase,
+        "startAt": start,
+        "endAt": None,
+        "weapon": weapon,
+        "resonators": resonators,
+        "bannerArtwork": banner_art,
+        "sourceLabel": "Game8 Banner Schedule",
+        "sourceUrls": [url],
+        "snapshotAt": now,
+    }
     soup = BeautifulSoup(body.decode(r.encoding or 'utf-8', errors='replace'), "html.parser")
     image_labels = " ".join(img.get("alt", "") for img in soup.find_all("img"))
     text = clean_text(soup.get_text(" ", strip=True) + " " + image_labels)
