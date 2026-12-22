@@ -193,6 +193,42 @@ def html_page(source):
             yield item
 
 
+def _version_tuple(value):
+    nums = re.findall(r"\d+", str(value or ""))
+    return tuple(map(int, nums)) if nums else (0,)
+
+
+def next_version_candidates(current_version, snapshots=None, max_candidates=3):
+    if not current_version or not re.fullmatch(r"\d+\.\d+", str(current_version)):
+        return []
+    major, minor = map(int, str(current_version).split("."))
+    current_key = (major, minor)
+    candidates = [f"{major}.{minor + 1}", f"{major + 1}.0"]
+    discovered = []
+    for row in snapshots or []:
+        ver = str(row.get("version") or "").strip()
+        if re.fullmatch(r"\d+\.\d+", ver) and _version_tuple(ver) > current_key:
+            discovered.append(ver)
+    ordered = list(dict.fromkeys(sorted(discovered, key=_version_tuple) + candidates))
+    return ordered[:max_candidates]
+
+
+def _fallback_teased_version(live_version, snapshots=None):
+    if not live_version or not re.fullmatch(r"\d+\.\d+", str(live_version)):
+        return None
+    major, minor = map(int, str(live_version).split("."))
+    current_key = (major, minor)
+    discovered = [
+        str(row.get("version")).strip()
+        for row in (snapshots or [])
+        if re.fullmatch(r"\d+\.\d+", str(row.get("version") or "").strip())
+        and _version_tuple(row.get("version")) > current_key
+    ]
+    if discovered:
+        return min(discovered, key=_version_tuple)
+    return f"{major}.{minor + 1}"
+
+
 def target_version_from_article(item, next_version):
     article_text = f"{item.get('title', '')} {item.get('summary', '')}"
     headline_versions = [match.group(1) for match in VERSION_RE.finditer(item.get("title", ""))]
@@ -1139,14 +1175,12 @@ def _harmonize_prydwen_rows(snapshots, live_version=None):
             continue
         if row.get("scheduleStatus") == "TEASED":
             if not row.get("version") and live_version:
-                major, minor = map(int, live_version.split("."))
-                row["version"] = f"{major}.{minor + 1}"
+                row["version"] = _fallback_teased_version(live_version, snapshots)
             continue
         if row.get("scheduleStatus") == "UPCOMING" and row.get("phase") is None and not row.get("serverTimes"):
             row["scheduleStatus"] = "TEASED"
             if not row.get("version") and live_version:
-                major, minor = map(int, live_version.split("."))
-                row["version"] = f"{major}.{minor + 1}"
+                row["version"] = _fallback_teased_version(live_version, snapshots)
             continue
         names = {name.strip().casefold() for name in re.split(r",|\band\b", row.get("title", "")) if name.strip()}
         candidates = [candidate for candidate in name_sources
@@ -1607,16 +1641,21 @@ def main():
     snapshots = _remove_stale_prydwen_rows(snapshots, live_version)
     snapshots = _harmonize_prydwen_rows(snapshots, live_version)
     current_version = live_version
-    if current_version:
-        major, minor = map(int, current_version.split("."))
-        next_version = f"{major}.{minor + 1}"
+    if current_version and re.fullmatch(r"\d+\.\d+", str(current_version)):
+        major, minor = map(int, str(current_version).split("."))
+        min_next_version = f"{major}.{minor + 1}"
+        candidates = next_version_candidates(current_version, snapshots)
+        version_clause = " OR ".join(
+            f"\"Wuthering Waves {ver}\" OR \"WuWa {ver}\" OR \"v{ver}\""
+            for ver in candidates
+        )
         for source in next_version_searches:
             targeted = dict(source)
-            targeted["query"] = f"({source['query']}) (\"Wuthering Waves {next_version}\" OR \"WuWa {next_version}\" OR \"v{next_version}\")"
+            targeted["query"] = f"({source['query']}) ({version_clause})"
             try:
                 for item in google_news(targeted):
                     if item:
-                        target_version = target_version_from_article(item, next_version)
+                        target_version = target_version_from_article(item, min_next_version)
                         if target_version:
                             item["targetVersion"] = target_version
                         items.append(item)
@@ -1707,7 +1746,7 @@ def main():
 
     versions, banners, resonators, events = extract_entities(final)
     versions, banners, resonators, events = [merge_by_entity(x) for x in (versions, banners, resonators, events)]
-    versions.sort(key=lambda x: tuple(map(int, x['version'].split('.'))), reverse=True)
+    versions.sort(key=lambda x: _version_tuple(x['version']), reverse=True)
 
     payload = {
         "schemaVersion": 3,
