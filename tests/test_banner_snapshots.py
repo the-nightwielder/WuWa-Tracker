@@ -768,6 +768,138 @@ class PrydwenBannerParsingTest(unittest.TestCase):
         teased_after = next(r for r in merged if r["title"] == "TeasedHero")
         self.assertEqual("6.0", teased_after["version"])
 
+    def test_harmonize_keeps_prydwen_explicit_times_over_game8_overview_math(self):
+        # Synthetic schedule fixture verifying Option B timestamp precedence.
+        game8_times = {
+            server: {"startAt": "2027-01-14T01:59:00Z", "endAt": "2027-02-01T01:59:00Z"}
+            for server in ("AMERICA", "EUROPE", "ASIA", "HMT", "SEA")
+        }
+        prydwen_times = {
+            server: {"startAt": "2027-01-14T02:00:00Z", "endAt": "2027-02-01T03:59:00Z"}
+            for server in ("AMERICA", "EUROPE", "ASIA", "HMT", "SEA")
+        }
+        game8_overview = {
+            "snapshotType": "game8",
+            "scheduleStatus": "UPCOMING",
+            "version": "5.0",
+            "phase": 2,
+            "title": "Alpha, Beta",
+            "weapon": "AlphaBlade, BetaStaff",
+            "startAt": "2027-01-14T01:59:00Z",
+            "endAt": "2027-02-01T01:59:00Z",
+            "serverTimes": game8_times,
+            "timingBasis": "Calculated from Game8 per-server countdowns and published calendar-day spans.",
+            "sourceLabel": "Game8 Banner Schedule",
+            "sourceUrls": ["https://game8.co/overview"],
+            "confidence": 0.9,
+        }
+        prydwen_explicit = {
+            "snapshotType": "prydwen",
+            "scheduleStatus": "UPCOMING",
+            "version": "5.0",
+            "phase": 2,
+            "title": "Alpha, Beta",
+            "weapon": "BetaStaff, AlphaBlade",
+            "startAt": "2027-01-14T02:00:00Z",
+            "endAt": "2027-02-01T03:59:00Z",
+            "serverTimes": prydwen_times,
+            "sourceLabel": "Prydwen Banner Overview",
+            "sourceUrls": ["https://www.prydwen.gg/wuthering-waves/banners"],
+            "confidence": 0.9,
+        }
+        merged = _harmonize_prydwen_rows([game8_overview, prydwen_explicit], "5.0")
+        prydwen_after = next(r for r in merged if r["snapshotType"] == "prydwen")
+        self.assertEqual("Alpha, Beta", prydwen_after["title"])
+        self.assertEqual("AlphaBlade, BetaStaff", prydwen_after["weapon"])
+        self.assertEqual(prydwen_times, prydwen_after["serverTimes"])
+        self.assertEqual("2027-01-14T02:00:00Z", prydwen_after["startAt"])
+        self.assertEqual("2027-02-01T03:59:00Z", prydwen_after["endAt"])
+        self.assertNotIn("timingBasis", prydwen_after)
+        self.assertEqual("Game8 Banner Schedule + Prydwen Banner Overview", prydwen_after["sourceLabel"])
+
+    def test_harmonize_prefers_game8_explicit_times_over_prydwen_explicit_times(self):
+        # Synthetic schedule fixture verifying explicit Game8 article dates beat Prydwen.
+        game8_times = {
+            server: {"startAt": "2027-01-14T02:00:00Z", "endAt": "2027-02-01T03:59:00Z"}
+            for server in ("AMERICA", "EUROPE", "ASIA", "HMT", "SEA")
+        }
+        prydwen_times = {
+            server: {"startAt": "2027-01-14T02:30:00Z", "endAt": "2027-02-01T03:30:00Z"}
+            for server in ("AMERICA", "EUROPE", "ASIA", "HMT", "SEA")
+        }
+        game8_explicit = {
+            "snapshotType": "game8",
+            "scheduleStatus": "UPCOMING",
+            "version": "5.0",
+            "phase": 2,
+            "title": "Alpha, Beta",
+            "startAt": "2027-01-14T02:00:00Z",
+            "endAt": "2027-02-01T03:59:00Z",
+            "serverTimes": game8_times,
+            "sourceLabel": "Game8 Banner Schedule",
+            "sourceUrls": ["https://game8.co/article"],
+            "confidence": 0.9,
+        }
+        prydwen_explicit = {
+            "snapshotType": "prydwen",
+            "scheduleStatus": "UPCOMING",
+            "version": "5.0",
+            "phase": 2,
+            "title": "Alpha, Beta",
+            "startAt": "2027-01-14T02:30:00Z",
+            "endAt": "2027-02-01T03:30:00Z",
+            "serverTimes": prydwen_times,
+            "timingBasis": "stale",
+            "sourceLabel": "Prydwen Banner Overview",
+            "sourceUrls": ["https://www.prydwen.gg/wuthering-waves/banners"],
+            "confidence": 0.9,
+        }
+        merged = _harmonize_prydwen_rows([game8_explicit, prydwen_explicit], "5.0")
+        prydwen_after = next(r for r in merged if r["snapshotType"] == "prydwen")
+        self.assertEqual(game8_times, prydwen_after["serverTimes"])
+        self.assertEqual("2027-01-14T02:00:00Z", prydwen_after["startAt"])
+        self.assertEqual("2027-02-01T03:59:00Z", prydwen_after["endAt"])
+        self.assertNotIn("timingBasis", prydwen_after)
+
+    def test_harmonize_uses_game8_overview_math_when_prydwen_times_incomplete(self):
+        # Synthetic schedule fixture verifying overview math remains a fallback.
+        game8_times = {
+            server: {"startAt": "2027-01-14T01:59:00Z", "endAt": "2027-02-01T01:59:00Z"}
+            for server in ("AMERICA", "EUROPE", "ASIA", "HMT", "SEA")
+        }
+        basis = "Calculated from Game8 per-server countdowns and published calendar-day spans."
+        game8_overview = {
+            "snapshotType": "game8",
+            "scheduleStatus": "UPCOMING",
+            "version": "5.0",
+            "phase": 2,
+            "title": "Alpha, Beta",
+            "startAt": "2027-01-14T01:59:00Z",
+            "endAt": "2027-02-01T01:59:00Z",
+            "serverTimes": game8_times,
+            "timingBasis": basis,
+            "sourceLabel": "Game8 Banner Schedule",
+            "sourceUrls": ["https://game8.co/overview"],
+            "confidence": 0.9,
+        }
+        prydwen_incomplete = {
+            "snapshotType": "prydwen",
+            "scheduleStatus": "UPCOMING",
+            "version": "5.0",
+            "phase": 2,
+            "title": "Alpha, Beta",
+            "serverTimes": {
+                "AMERICA": {"startAt": "2027-01-14T02:00:00Z", "endAt": "2027-02-01T03:59:00Z"}
+            },
+            "sourceLabel": "Prydwen Banner Overview",
+            "sourceUrls": ["https://www.prydwen.gg/wuthering-waves/banners"],
+            "confidence": 0.9,
+        }
+        merged = _harmonize_prydwen_rows([game8_overview, prydwen_incomplete], "5.0")
+        prydwen_after = next(r for r in merged if r["snapshotType"] == "prydwen")
+        self.assertEqual(game8_times, prydwen_after["serverTimes"])
+        self.assertEqual(basis, prydwen_after["timingBasis"])
+
 
 if __name__ == "__main__":
     unittest.main()
