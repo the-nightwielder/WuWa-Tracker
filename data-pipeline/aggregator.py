@@ -399,7 +399,7 @@ GAME8_DATE_TIME_RE = re.compile(
 GAME8_DATE_RANGE_RE = re.compile(
     r"\b((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
-    r"\s+\d{1,2},?\s+20\d{2})\s*(?:to|[-–—])\s*"
+    r"\s+\d{1,2},?\s+20\d{2})\s*(?:to|until|[-–—])\s*"
     r"((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
     r"\s+\d{1,2},?\s+20\d{2})", re.I)
@@ -804,19 +804,31 @@ def _game8_text_before(soup, stop_node):
 
 def _game8_featured_characters(section):
     # Game8's current-phase table labels the featured 5-star row explicitly.
-    # Keep this path first so the adjacent 4-star rate-up row is never mixed in.
+    # Collect across all matching tables in the section (main phase first, then
+    # any concurrent collab/bonus banner table) while keeping 4-star rows out.
+    labeled_names = []
     for table in (node for node in section if node.name == "table"):
         table_text = clean_text(table.get_text(" ", strip=True))
         if "Featured Characters" not in table_text or "5★ Limited Rate-Up" not in table_text:
             continue
-        for row in table.find_all("tr"):
+        rows = table.find_all("tr")
+        in_weapon_block = False
+        for row in rows:
+            row_text = clean_text(row.get_text(" ", strip=True))
+            if re.search(r"\bweapon\s*banners?\b|\bfeatured\s+weapons?\b", row_text, re.I):
+                in_weapon_block = True
+                continue
+            if re.search(r"\bcharacter\s*banners?\b|\bfeatured\s+characters?\b", row_text, re.I):
+                in_weapon_block = False
+                continue
+            if in_weapon_block:
+                continue
             cells = row.find_all(["td", "th"])
-            if len(cells) < 2 or "5★ Limited Rate-Up" not in clean_text(row.get_text(" ", strip=True)):
+            if len(cells) < 2 or "5★ Limited Rate-Up" not in row_text:
                 continue
             markup = str(cells[-1])
             markup = re.split(r"4\s*★\s*Rate-Up", markup, maxsplit=1, flags=re.I)[0]
             featured = BeautifulSoup(markup, "html.parser")
-            names = []
             for anchor in featured.find_all("a"):
                 image = anchor.find("img")
                 label = clean_text((image.get("alt", "") if image else "")
@@ -833,10 +845,10 @@ def _game8_featured_characters(section):
                     if label.lower() in {"character", "resonator", "wuthering waves"} or not label:
                         label = anchor_text
                 if (2 <= len(label) <= 40 and not re.search(r"banner|weapon|signature|icon|limited|rate-up", label, re.I)
-                        and label.lower() not in {name.lower() for name in names}):
-                    names.append(label)
-            if names:
-                return names
+                        and label.lower() not in {name.lower() for name in labeled_names}):
+                    labeled_names.append(label)
+    if labeled_names:
+        return labeled_names
 
     # The evergreen overview uses a different layout for the next phase: its
     # phase table contains one linked card per featured character, without a
@@ -879,7 +891,10 @@ def _game8_featured_characters(section):
 
 
 def _game8_featured_weapons(section):
-    # Check Game8's two-column banner overview table (Weapon Banner | Featured Weapons)
+    # Check Game8's two-column banner overview tables (Weapon Banner | Featured Weapons).
+    # Collect across all matching tables in the section so concurrent collab/bonus
+    # weapons are appended after the main phase weapons.
+    collected_weapons = []
     for table in (node for node in section if node.name == "table"):
         rows = table.find_all("tr")
         for i, row in enumerate(rows):
@@ -902,7 +917,6 @@ def _game8_featured_weapons(section):
             start_pos = five_star_match.end()
             end_pos = four_star_match.start() if four_star_match else len(cell_html)
             five_star_soup = BeautifulSoup(cell_html[start_pos:end_pos], "html.parser")
-            weapons = []
             for a in five_star_soup.find_all("a"):
                 name = clean_text(a.get_text())
                 if not name:
@@ -913,10 +927,10 @@ def _game8_featured_weapons(section):
                 name = re.sub(r"\s+icon$|\s+banner$", "", name, flags=re.I).strip()
                 if (2 <= len(name) <= 50
                         and not re.search(r"\b(?:absolute pulsation|banner|weapon|rate-up|icon|limited|note|tier list)\b", name, re.I)
-                        and name.lower() not in {w.lower() for w in weapons}):
-                    weapons.append(name)
-            if weapons:
-                return weapons
+                        and name.lower() not in {w.lower() for w in collected_weapons}):
+                    collected_weapons.append(name)
+    if collected_weapons:
+        return collected_weapons
 
     weapon_heading = next((node for node in section
                            if node.name in {"h3", "h4"}
@@ -1015,8 +1029,16 @@ def _game8_overview_snapshots(soup, url, now):
         return None
 
     current_span_days = (current_dates[1] - current_dates[0]).days
-    upcoming_span_days = (upcoming_dates[1] - upcoming_dates[0]).days
-    if current_span_days <= 0 or upcoming_span_days <= 0:
+    upcoming_start_date, upcoming_end_date = upcoming_dates
+    upcoming_span_days = (upcoming_end_date - upcoming_start_date).days
+    # Guard against obvious Game8 year typos on the upcoming phase start date
+    # (e.g. "January 14, 2026 until February 1, 2027" right after Phase 1 ends
+    # on Jan 14, 2027). Only anchor when month/day match current_end exactly.
+    if upcoming_span_days > 60 or upcoming_span_days <= 0:
+        if (upcoming_start_date.month, upcoming_start_date.day) == (current_dates[1].month, current_dates[1].day):
+            upcoming_start_date = current_dates[1]
+            upcoming_span_days = (upcoming_end_date - upcoming_start_date).days
+    if current_span_days <= 0 or current_span_days > 60 or upcoming_span_days <= 0 or upcoming_span_days > 60:
         return None
 
     current_server_times, upcoming_server_times = {}, {}
@@ -1075,10 +1097,21 @@ def _remove_stale_prydwen_rows(snapshots, live_version):
         return tuple(map(int, nums)) if nums else (0,)
 
     live = _ver_key(live_version)
-    return [row for row in snapshots if not (
-        row.get("snapshotType") == "prydwen" and row.get("version")
-        and _ver_key(row["version"]) < live
-    )]
+    live_major = live[0] if live else 0
+    filtered = []
+    for row in snapshots:
+        if row.get("snapshotType") == "prydwen" and row.get("version"):
+            ver_nums = _ver_key(row["version"])
+            # Teased wildcard versions like "4.X" parse as (4,), which Python
+            # compares as < (4, 0). Keep teased rows unless their major version
+            # is strictly older than the live patch.
+            if row.get("scheduleStatus") == "TEASED":
+                if ver_nums and ver_nums[0] < live_major:
+                    continue
+            elif ver_nums < live:
+                continue
+        filtered.append(row)
+    return filtered
 
 
 def _harmonize_prydwen_rows(snapshots, live_version=None):
@@ -1126,11 +1159,11 @@ def _harmonize_prydwen_rows(snapshots, live_version=None):
         if best is None:
             continue
         matched = names & {name.strip().casefold() for name in re.split(r",|\band\b", best.get("title", "")) if name.strip()}
-        if not matched:
+        if not matched and len(candidates) != 1:
             continue
         row["title"] = best["title"]
         row["resonatorImages"] = best.get("resonatorImages", row.get("resonatorImages", {}))
-        if best.get("weapon") and not row.get("weapon"):
+        if best.get("weapon"):
             row["weapon"] = best["weapon"]
         if best.get("weaponImages"):
             row.setdefault("weaponImages", {}).update(best["weaponImages"])
@@ -1150,7 +1183,7 @@ def _harmonize_prydwen_rows(snapshots, live_version=None):
             timed = matching_schedules[0]
         if timed:
             row.update({key: timed[key] for key in ("version", "phase", "startAt", "endAt", "serverTimes", "timingBasis") if key in timed})
-            if timed.get("weapon") and not row.get("weapon"):
+            if timed.get("weapon"):
                 row["weapon"] = timed["weapon"]
             if timed.get("weaponImages"):
                 row.setdefault("weaponImages", {}).update(timed["weaponImages"])
@@ -1165,6 +1198,8 @@ def _harmonize_prydwen_rows(snapshots, live_version=None):
 def _prydwen_weapon_banners(soup, base_url="https://www.prydwen.gg"):
     weapons_by_vp = {}
     weapon_images = {}
+    sig_pairs = {}
+    sig_owner_re = re.compile(r"\bis\s+([A-Za-z0-9.'’\-\s]{2,40}?)['’]s\s+signature\s+weapon\b", re.I)
     for h2 in soup.find_all("h2"):
         if "weapon banner" not in clean_text(h2.get_text()).lower():
             continue
@@ -1193,21 +1228,27 @@ def _prydwen_weapon_banners(soup, base_url="https://www.prydwen.gg"):
                             if "search=" in a["href"]:
                                 w_name = unquote(a["href"].split("search=")[-1])
                                 break
-                    if w_name and w_name not in weapons:
-                        weapons.append(w_name)
+                    if w_name:
+                        if w_name not in weapons:
+                            weapons.append(w_name)
                         img = article.find("img")
                         img_src = (img.get("src") or img.get("data-src")) if img else None
                         if img_src and w_name not in weapon_images:
                             weapon_images[w_name] = urljoin(base_url, img_src)
+                        owner_match = sig_owner_re.search(card_text)
+                        if owner_match:
+                            owner = clean_text(owner_match.group(1))
+                            if 2 <= len(owner) <= 40 and owner.lower() not in {k.lower() for k in sig_pairs}:
+                                sig_pairs[owner] = w_name
             if v or p:
                 weapons_by_vp[(v, p)] = weapons
-    return weapons_by_vp, weapon_images
+    return weapons_by_vp, weapon_images, sig_pairs
 
 
 def prydwen_banner_snapshot(soup, text, url, now):
     """Read only character-linked entries inside Prydwen's banner sections."""
     headings = soup.find_all(["h2", "h3", "h4"])
-    weapons_by_vp, prydwen_weapon_art = _prydwen_weapon_banners(soup, url)
+    weapons_by_vp, prydwen_weapon_art, prydwen_sig_pairs = _prydwen_weapon_banners(soup, url)
     output = []
     section_status = None
     for heading in headings:
@@ -1269,13 +1310,13 @@ def prydwen_banner_snapshot(soup, text, url, now):
                     if 2 <= len(candidate) <= 40:
                         char_name = candidate
 
-                # 2. aria-label on character link (e.g. "Open Anna")
+                # 2. Visible character link text (more reliable than aria-label)
                 if not char_name:
                     for a in char_links:
-                        aria = a.get("aria-label", "")
-                        clean_aria = re.sub(r"^(?:open|view)\s+", "", aria, flags=re.I).strip()
-                        if 2 <= len(clean_aria) <= 40 and not re.search(r"^(?:banner|weapon|resonator|phase|patch)$", clean_aria, re.I):
-                            char_name = clean_aria
+                        vis = clean_text(a.get_text(" ", strip=True))
+                        vis = re.sub(r"^(?:open|view|profile)\s+", "", vis, flags=re.I).strip()
+                        if 2 <= len(vis) <= 40 and not re.search(r"^(?:banner|weapon|resonator|phase|patch)$", vis, re.I):
+                            char_name = vis
                             break
 
                 # 3. img alt text (e.g. "Anna banner art")
@@ -1286,7 +1327,16 @@ def prydwen_banner_snapshot(soup, text, url, now):
                         if 2 <= len(alt_clean) <= 40:
                             char_name = alt_clean
 
-                # 4. Character URL slug fallback (e.g. /characters/anna -> Anna)
+                # 4. aria-label on character link (e.g. "Open Anna")
+                if not char_name:
+                    for a in char_links:
+                        aria = a.get("aria-label", "")
+                        clean_aria = re.sub(r"^(?:open|view)\s+", "", aria, flags=re.I).strip()
+                        if 2 <= len(clean_aria) <= 40 and not re.search(r"^(?:banner|weapon|resonator|phase|patch)$", clean_aria, re.I):
+                            char_name = clean_aria
+                            break
+
+                # 5. Character URL slug fallback (e.g. /characters/anna -> Anna)
                 if not char_name:
                     for a in char_links:
                         slug = a["href"].rstrip("/").split("/")[-1].replace("-", " ").title()
@@ -1328,9 +1378,10 @@ def prydwen_banner_snapshot(soup, text, url, now):
             continue
         # Restrict a record to the content after its heading and before the
         # next peer/parent heading. Never crawl the remainder of the page.
-        names = []
+        slug_entries = {}
         weapons = []
         prydwen_resonator_images = {}
+        name_filter_re = r"banner|weapon|resonator|image|icon|phase|patch|current|upcoming|teased|guide|tier list|privacy|introduction|reroll|beginner|tips|free characters|gacha"
         for anchor in heading.find_all_next("a", href=True):
             next_heading = anchor.find_previous(["h2", "h3", "h4"])
             if next_heading is not heading:
@@ -1341,21 +1392,33 @@ def prydwen_banner_snapshot(soup, text, url, now):
             if anchor.find_parent("div", attrs={"aria-label": re.compile(r"secondary", re.I)}):
                 continue
             if re.search(r"/wuthering-waves/characters?/[^/]+", parts.path, re.I):
+                slug = parts.path.rstrip("/").split("/")[-1].lower()
                 image = anchor.find("img")
-                candidate = clean_text((image.get("alt", "") if image else "") or anchor.get("aria-label", "") or anchor.get("title", "") or anchor.get_text(" ", strip=True))
-                # Prydwen renders an "Open <character>" accessibility label on
-                # some card links as well as a separate character-name link.
-                candidate = re.sub(r"^(?:open|view|profile)\s+", "", candidate, flags=re.I).strip()
-                candidate = re.sub(r"\s+(?:open|view|profile)$", "", candidate, flags=re.I).strip()
-                if not candidate:
-                    candidate = parts.path.rstrip("/").split("/")[-1].replace("-", " ").title()
-                if (2 <= len(candidate) <= 40 and not re.search(
-                        r"banner|weapon|resonator|image|icon|phase|patch|current|upcoming|teased|guide|tier list|privacy|introduction|reroll|beginner|tips|free characters|gacha",
-                        candidate, re.I)) and candidate.lower() not in {name.lower() for name in names}:
-                    names.append(candidate)
+                raw_candidates = [
+                    (clean_text(anchor.get_text(" ", strip=True)), 3),
+                    (clean_text(image.get("alt", "") if image else ""), 2),
+                    (clean_text(anchor.get("aria-label", "") or anchor.get("title", "")), 1),
+                    (slug.replace("-", " ").title(), 0),
+                ]
+                chosen_name, chosen_rank = None, -1
+                for raw, rank in raw_candidates:
+                    cleaned = re.sub(r"^(?:open|view|profile)\s+", "", raw, flags=re.I).strip()
+                    cleaned = re.sub(r"\s+(?:open|view|profile)$", "", cleaned, flags=re.I).strip()
+                    if 2 <= len(cleaned) <= 40 and not re.search(name_filter_re, cleaned, re.I):
+                        chosen_name, chosen_rank = cleaned, rank
+                        break
+                if chosen_name:
                     char_img = (image.get("src") or image.get("data-src")) if image else None
-                    if char_img:
-                        prydwen_resonator_images[candidate] = urljoin(url, char_img)
+                    img_url = urljoin(url, char_img) if char_img else None
+                    existing = slug_entries.get(slug)
+                    if existing is None:
+                        slug_entries[slug] = {"name": chosen_name, "rank": chosen_rank, "img": img_url}
+                    else:
+                        if chosen_rank > existing["rank"]:
+                            existing["name"] = chosen_name
+                            existing["rank"] = chosen_rank
+                        if img_url and not existing["img"]:
+                            existing["img"] = img_url
             elif re.search(r"/wuthering-waves/weapons?/[^/]+", parts.path, re.I) or "weapons?search=" in parts.path + "?" + parts.query:
                 image = anchor.find("img")
                 candidate = clean_text((image.get("alt", "") if image else "") or anchor.get("aria-label", "") or anchor.get("title", "") or anchor.get_text(" ", strip=True))
@@ -1372,6 +1435,13 @@ def prydwen_banner_snapshot(soup, text, url, now):
                     w_img = (image.get("src") or image.get("data-src")) if image else None
                     if w_img:
                         prydwen_weapon_art[candidate] = urljoin(url, w_img)
+        names = []
+        for entry in slug_entries.values():
+            c_name = entry["name"]
+            if c_name.lower() not in {n.lower() for n in names}:
+                names.append(c_name)
+            if entry["img"]:
+                prydwen_resonator_images[c_name] = entry["img"]
         if not names:
             continue
         server_times = {}
@@ -1405,6 +1475,14 @@ def prydwen_banner_snapshot(soup, text, url, now):
             "startAt": start_at, "endAt": end_at, "serverTimes": server_times, "status": "COMMUNITY", "scheduleStatus": section_status,
             "confidence": 0.9, "sourceLabel": "Prydwen Banner Overview", "sourceUrls": [url], "snapshotAt": now,
         }
+        canonical_by_lower = {name.lower(): name for name in names}
+        row_sig_pairs = {
+            canonical_by_lower[owner.lower()]: weapon_name
+            for owner, weapon_name in prydwen_sig_pairs.items()
+            if owner.lower() in canonical_by_lower
+        }
+        if row_sig_pairs:
+            row["signaturePairs"] = row_sig_pairs
         res_images = {}
         for name in names:
             f_img = fandom_image(name)
@@ -1545,13 +1623,21 @@ def main():
             except Exception as exc:
                 errors.append(_source_health_entry(source["id"], exc))
 
+    known_lower = {k.lower() for k in timeline_weapons}
     for snapshot in snapshots:
-        characters = [part.strip() for part in re.split(r",|\band\b", snapshot.get("title", "")) if part.strip()]
-        if snapshot.get("weapon"):
+        sig_pairs = snapshot.pop("signaturePairs", None) or {}
+        for character, weapon in sig_pairs.items():
+            if character and weapon and character.lower() not in known_lower:
+                timeline_weapons[character] = weapon
+                known_lower.add(character.lower())
+        if snapshot.get("snapshotType") == "game8" and snapshot.get("weapon"):
+            characters = [part.strip() for part in re.split(r",|\band\b", snapshot.get("title", "")) if part.strip()]
             scraped_weapons = [w.strip() for w in snapshot["weapon"].split(",") if w.strip()]
-            for character, weapon in zip(characters, scraped_weapons):
-                if character and weapon and character not in timeline_weapons:
-                    timeline_weapons[character] = weapon
+            if len(characters) == len(scraped_weapons):
+                for character, weapon in zip(characters, scraped_weapons):
+                    if character and weapon and character.lower() not in known_lower:
+                        timeline_weapons[character] = weapon
+                        known_lower.add(character.lower())
 
     if WEAPON_REGISTRY_FILE.exists():
         try:
