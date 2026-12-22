@@ -376,7 +376,7 @@ def fandom_image(name):
     return image
 
 
-def banner_snapshot(source):
+def banner_snapshot(source, diag=None):
     try:
         r, body = bounded_get(source["url"])
     except Exception:
@@ -392,7 +392,7 @@ def banner_snapshot(source):
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     url = r.url
     if source.get("snapshotType") == "game8":
-        return game8_banner_snapshot(source, soup, text, url, now)
+        return game8_banner_snapshot(source, soup, text, url, now, diag=diag)
     if source.get("snapshotType") == "prydwen":
         return prydwen_banner_snapshot(soup, text, url, now)
     heading = next((clean_text(h.get_text(" ", strip=True)) for h in soup.find_all(["h1", "h2", "h3"]) if "countdown" in h.get_text(" ", strip=True).lower()), "")
@@ -693,7 +693,7 @@ def _game8_banner_article(url):
     return {"name": name, "version": version, "phase": phase, "serverTimes": server_times, "url": r.url}
 
 
-def game8_banner_snapshot(source, soup, text, url, now):
+def game8_banner_snapshot(source, soup, text, url, now, diag=None):
     """Discover the latest Game8 banner guide and its current/upcoming character pages."""
     guide_links = [(clean_text(anchor.get_text(" ", strip=True)), urljoin(url, anchor["href"]))
                    for anchor in soup.find_all("a", href=True)
@@ -793,7 +793,9 @@ def game8_banner_snapshot(source, soup, text, url, now):
         })
     if output:
         return output
-    overview = _game8_overview_snapshots(soup, url, now)
+    if diag is not None:
+        diag.append(f"articles={len(article_urls)}")
+    overview = _game8_overview_snapshots(soup, url, now, diag=diag)
     if overview:
         return overview
     return None
@@ -1023,37 +1025,44 @@ def _game8_featured_weapons(section):
     return []
 
 
-def _game8_overview_snapshots(soup, url, now):
+def _game8_overview_snapshots(soup, url, now, diag=None):
     """Parse the evergreen Game8 overview's current timer and next phase dates."""
+    def _fail(reason):
+        if diag is not None:
+            title = clean_text(soup.title.get_text(" ", strip=True))[:60] if soup.title else "no-title"
+            diag.append(f"{reason}; title={title!r}; h2={len(soup.find_all('h2'))}; path={urlsplit(url).path}")
+        return None
+
     headings = soup.find_all(["h2", "h3", "h4"])
     current_heading, current_section = _game8_section(
         headings, lambda label: bool(re.search(r"\b(?:current|active)\s+(?:character\s+)?banners?\b", label, re.I)))
     upcoming_heading, upcoming_section = _game8_section(
         headings, lambda label: bool(re.search(r"\b(?:(?:next|upcoming)(?:\s+upcoming)?|upcoming\s+next)\s+(?:character\s+)?banners?\b", label, re.I)))
     if not current_heading or not upcoming_heading:
-        return None
+        return _fail(f"missing_headings(cur={bool(current_heading)},up={bool(upcoming_heading)})")
 
     current_text = _game8_section_text(current_heading, upcoming_heading)
     upcoming_text = _game8_section_text(upcoming_heading)
     server_times = _game8_server_times(soup, now, current_text)
     required_servers = {"AMERICA", "EUROPE", "ASIA", "HMT", "SEA"}
     if not required_servers.issubset(server_times):
-        return None
+        missing = sorted(required_servers - set(server_times))
+        return _fail(f"missing_servers({','.join(missing)})")
     current_dates = _game8_date_span(current_text)
     upcoming_dates = _game8_date_span(upcoming_text)
     if not current_dates or not upcoming_dates:
-        return None
+        return _fail(f"missing_dates(cur={bool(current_dates)},up={bool(upcoming_dates)})")
 
     version_candidates = list(VERSION_RE.finditer(_game8_text_before(soup, current_heading) + " " + current_text))
     version_match = version_candidates[-1] if version_candidates else None
     if not version_match:
-        return None
+        return _fail("missing_version")
     version = version_match.group(1)
     current_phase_heading = next((node for node in current_section
                                   if node.name in {"h3", "h4"} and re.search(r"\bphase\s*[1i]\b", node.get_text(" ", strip=True), re.I)), None)
     upcoming_phase_match = re.search(r"\bphase\s*(1|2|i{1,2})\s+banners?\b", upcoming_text, re.I)
     if not current_phase_heading:
-        return None
+        return _fail("missing_phase_heading")
     current_phase_match = re.search(r"\bphase\s*([12])\b", current_phase_heading.get_text(" ", strip=True), re.I)
     current_phase = int(current_phase_match.group(1)) if current_phase_match else 1
     upcoming_phase_value = upcoming_phase_match.group(1).upper() if upcoming_phase_match else None
@@ -1062,7 +1071,7 @@ def _game8_overview_snapshots(soup, url, now):
     current_names = _game8_featured_characters(current_section)
     upcoming_names = _game8_featured_characters(upcoming_section)
     if not current_names or not upcoming_names:
-        return None
+        return _fail(f"missing_names(cur={len(current_names)},up={len(upcoming_names)})")
 
     current_span_days = (current_dates[1] - current_dates[0]).days
     upcoming_start_date, upcoming_end_date = upcoming_dates
@@ -1075,7 +1084,7 @@ def _game8_overview_snapshots(soup, url, now):
             upcoming_start_date = current_dates[1]
             upcoming_span_days = (upcoming_end_date - upcoming_start_date).days
     if current_span_days <= 0 or current_span_days > 60 or upcoming_span_days <= 0 or upcoming_span_days > 60:
-        return None
+        return _fail(f"bad_span(cur={current_span_days},up={upcoming_span_days})")
 
     current_server_times, upcoming_server_times = {}, {}
     for server, timing in server_times.items():
@@ -1571,17 +1580,18 @@ def main():
                 next_version_searches.append(source)
                 continue
             if source['kind'] == 'banner_snapshot':
-                snapshot = banner_snapshot(source)
+                diag = [] if source.get('snapshotType') == 'game8' else None
+                snapshot = banner_snapshot(source, diag=diag)
                 if snapshot:
                     for row in (snapshot if isinstance(snapshot, list) else [snapshot]):
                         row['snapshotType'] = source.get('snapshotType')
                         snapshots.append(row)
                 elif source.get('snapshotType') in {'game8', 'prydwen'}:
-                    message = (
-                        'Game8 page was fetched, but no complete per-server banner schedule was parsed'
-                        if source.get('snapshotType') == 'game8'
-                        else 'Prydwen page was fetched, but no character-linked banner entries were parsed'
-                    )
+                    if source.get('snapshotType') == 'game8':
+                        detail = "; ".join(diag) if diag else "no detail"
+                        message = f'Game8 page was fetched, but no complete per-server banner schedule was parsed ({detail})'
+                    else:
+                        message = 'Prydwen page was fetched, but no character-linked banner entries were parsed'
                     errors.append(_source_health_entry(source['id'], message, stage='parse'))
                 continue
             fn = {'google_news': google_news, 'rss': rss, 'html': html_page, 'official_json': official_json}[source['kind']]
