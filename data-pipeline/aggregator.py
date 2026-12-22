@@ -647,7 +647,7 @@ def _bounded_game8_get(url):
             direct_error = exc
             break
 
-        if response.is_redirect:
+        if getattr(response, "is_redirect", False):
             location = response.headers.get("Location")
             if not location:
                 direct_error = RuntimeError(
@@ -658,7 +658,7 @@ def _bounded_game8_get(url):
             url = urljoin(response.url, location)
             continue
 
-        if response.status_code == 200 and body:
+        if getattr(response, "status_code", 200) == 200 and body:
             return response, body
 
         direct_error = RuntimeError(
